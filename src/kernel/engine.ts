@@ -1,3 +1,4 @@
+import type { VerifierAppReportPort } from './app-reports.js';
 /**
  * The run kernel.
  *
@@ -268,6 +269,7 @@ export interface NodeResult {
 }
 
 export interface NodeContext {
+  appReports?: VerifierAppReportPort;
   runId: string;
   record: RunRecord;
   cwd: string;
@@ -513,6 +515,7 @@ interface RunHandle {
 }
 
 export interface KernelOptions {
+  appReports?: VerifierAppReportPort;
   manager?: SessionManagerLike;
   logger?: Logger;
   executors?: Partial<Record<NodeKind, NodeExecutor>>;
@@ -1080,6 +1083,10 @@ function primitiveProblem(node: NodeSpec): string | undefined {
       return undefined;
     }
     case 'verifier': {
+      if (node.requireAppReports !== undefined && typeof node.requireAppReports !== 'boolean')
+        return 'requireAppReports must be boolean';
+      if (node.requireAppReports && node.onFailure === 'continue')
+        return 'requireAppReports cannot continue on failure';
       if (node.candidates !== undefined && (typeof node.candidates !== 'string' || !node.candidates)) {
         return 'candidates must name a fanout node';
       }
@@ -1249,6 +1256,7 @@ export class RunKernel extends EventEmitter {
   private readonly logger: Logger;
   private readonly executors: Partial<Record<NodeKind, NodeExecutor>>;
   private readonly nodeTimeoutMs: number;
+  private readonly appReports?: VerifierAppReportPort;
   private readonly live = new Map<string, RunHandle>();
   /** Gate answers given while their run was not live, keyed by run id; see `approveStored`. */
   private readonly _presetGates = new Map<string, { nodeId: string; approved: boolean; comment?: string }>();
@@ -1274,6 +1282,7 @@ export class RunKernel extends EventEmitter {
   constructor(opts: KernelOptions = {}) {
     super();
     this.manager = opts.manager;
+    if (opts.appReports) this.appReports = opts.appReports;
     this.logger = opts.logger ?? createConsoleLogger('kernel');
     this.executors = opts.executors ?? {};
     this.nodeTimeoutMs = opts.nodeTimeoutMs ?? DEFAULT_NODE_TIMEOUT_MS;
@@ -2465,6 +2474,7 @@ export class RunKernel extends EventEmitter {
       // What this attempt published to stop it, for its own timeout.
       let attemptHandle: unknown;
       const ctx: NodeContext = {
+        ...(this.appReports ? { appReports: this.appReports } : {}),
         runId: txn.guard.runId,
         // A live view of the committed record, so a node holding `ctx` across an
         // await never reads a state the disk refused.

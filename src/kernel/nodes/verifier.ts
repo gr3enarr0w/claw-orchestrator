@@ -17,6 +17,7 @@
  */
 
 import type { NodeContext, NodeResult } from '../engine.js';
+import { advanceRequiredAppReports } from '../app-reports.js';
 import { runAgentStep } from '../agent-step.js';
 import { runDir } from '../store.js';
 import type { FanoutNode, NodeSpec, VerifierNode } from '../types.js';
@@ -198,12 +199,14 @@ async function postVerdict(
 export async function executeVerifierNode(node: NodeSpec, ctx: NodeContext): Promise<NodeResult> {
   const spec = node as VerifierNode;
   const contract = spec.contract === 'run' ? ctx.runContract : spec.contract;
-  if (spec.candidates === undefined) return verifyTree(spec, ctx, contract);
+  if (spec.requireAppReports && !ctx.appReports)
+    return { ok: false, passed: false, error: 'Required app reports held: no authorized host port.' };
+  if (spec.candidates === undefined) return verifyWithAppReports(spec, ctx, contract);
 
   // A fan-out's candidates: pick one, land its branch here, then check the tree it made.
   const picked = await pickAndLand(spec, ctx, contract);
   if (!picked.ok) return { ...picked.result, data: { selection: picked.selection } };
-  const verdict = await verifyTree(spec, ctx, contract);
+  const verdict = await verifyWithAppReports(spec, ctx, contract);
   const judged = picked.selection.costUsd;
   return {
     ...verdict,
@@ -211,6 +214,41 @@ export async function executeVerifierNode(node: NodeSpec, ctx: NodeContext): Pro
     ...(judged > 0 || verdict.costUsd !== undefined ? { costUsd: (verdict.costUsd ?? 0) + judged } : {}),
     data: { ...(verdict.data as Record<string, unknown> | undefined), selection: picked.selection },
   };
+}
+
+async function verifyWithAppReports(
+  spec: VerifierNode,
+  ctx: NodeContext,
+  contract: AcceptanceContract | undefined,
+): Promise<NodeResult> {
+  const local = await verifyTree(spec, ctx, contract);
+  if (!spec.requireAppReports || !local.ok) return local;
+  const visit = ctx.record.nodes[spec.id]?.visits ?? 1;
+  const target = { runId: ctx.runId, nodeId: spec.id, visit, cwd: spec.cwd || ctx.cwd };
+  try {
+    const bound = await ctx.appReports?.bind(target);
+    if (!bound || bound.scope.runId !== ctx.runId || ctx.signal.aborted) {
+      return { ...local, ok: false, passed: false, error: 'Required app report snapshot is not authorized.' };
+    }
+    let reports = await advanceRequiredAppReports(bound.scope, bound.host);
+    if (reports.status === 'waiting' && !ctx.signal.aborted) {
+      reports = await advanceRequiredAppReports(bound.scope, bound.host);
+    }
+    const data = { ...(local.data as Record<string, unknown> | undefined), appReports: reports };
+    if (reports.status !== 'passed') {
+      return { ...local, data, ok: false, passed: false, error: `Required app reports: ${reports.status}.` };
+    }
+    if (ctx.signal.aborted) return { ...local, data, ok: false, passed: false, error: 'App report request canceled.' };
+    const current = await ctx.appReports?.bind(target);
+    if (
+      !current ||
+      Object.entries(bound.scope).some(([key, value]) => current.scope[key as keyof typeof current.scope] !== value)
+    )
+      return { ...local, data, ok: false, passed: false, error: 'Approved app report snapshot changed.' };
+    return { ...local, data };
+  } catch {
+    return { ...local, ok: false, passed: false, error: 'Required app reports could not be verified.' };
+  }
 }
 
 /**
@@ -274,7 +312,9 @@ async function verifyTree(
     logger: ctx.logger,
   });
 
-  await postVerdict(ctx, results, passed, bundle.evidenceId, evidenceDir(dir, bundle.evidenceId));
+  // This local verdict is only part of the opt-in app report decision.
+  if (!spec.requireAppReports || !passed)
+    await postVerdict(ctx, results, passed, bundle.evidenceId, evidenceDir(dir, bundle.evidenceId));
 
   const failed = results.filter((r) => r.required && !r.passed);
   return {

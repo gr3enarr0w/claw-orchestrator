@@ -283,6 +283,8 @@ export interface CouncilNode extends NodeBase {
 }
 
 export interface VerifierNode extends NodeBase {
+  /** Require both authenticated OpenClaw app reports for the finalized tree. */
+  requireAppReports?: boolean;
   kind: 'verifier';
   /** Inline contract, or `'run'` to use the workflow-level contract. */
   contract: AcceptanceContract | 'run';

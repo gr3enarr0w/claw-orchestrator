@@ -527,3 +527,19 @@ not hit, or make their writes safe to arrive late.
 - [`workflow.md`](./workflow.md) — the kernel that runs verifiers as nodes
 - [`observability.md`](./observability.md) — how verdicts reach the run ledger
 - [`ultraapp.md`](./ultraapp.md) — the default contract in context
+
+### App-owned report coordination (host integration)
+
+Set `requireAppReports: true` on a verifier and inject an authorized `KernelOptions.appReports` port. The verifier fails closed when the port or reports are unavailable, keeps local acceptance checks, and reads the scope again before allowing success. The
+`advanceRequiredAppReports` kernel entry accepts an immutable repository snapshot and
+a host-supplied, caller-bound report transport. Start and Get use the same flat version-1 scope; neither accepts a caller-selected app job ID. It does not enable any service or gateway route.
+The version-1 request identifies the run, operation, provider-scoped repository, base commit,
+commit, tree, snapshot digest, and policy digest. The apps own the execution and authorize
+each start and result read. The returned job and terminal receipt must echo that scope and
+their app/job IDs. Terminal reports must be complete and provide an opaque evidence reference
+and SHA-256 report digest. Only two verified clean reports pass.
+
+Use a durable, atomic compare-and-swap journal: the intent must land before Start and the
+accepted job ID before Get. After an unknown Start outcome, hold the operation for authorized
+reconciliation with an exact-scope Get rather than repeating Start. Do not grant ambient background identity, enable
+repairs, or substitute a branch name or a model's assertion for exact report evidence.
